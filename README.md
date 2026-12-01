@@ -20,6 +20,11 @@
   </a>
 </p>
 
+
+<p align="center">
+  <img src="assets/luminance_architecture.svg" alt="DimOLED Luminance &amp; Architecture" width="92%" />
+</p>
+
 ---
 
 **DimOLED** is a lightweight, zero-flicker background utility for Windows designed to protect OLED screens from burn-in and save power by automatically dimming the physical display brightness when the system is idle.
