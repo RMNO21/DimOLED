@@ -21,9 +21,12 @@
 </p>
 
 
-<p align="center">
-  <img src="assets/luminance_architecture.svg" alt="DimOLED Luminance &amp; Architecture" width="92%" />
-</p>
+```mermaid
+flowchart LR
+    A[Win32 GetLastInputInfo<br/>~0% CPU Idle Check] --> B{Idle Threshold?}
+    B -->|Active| C[Instant Brightness Restore]
+    B -->|Idle| D[WMI / DDC-CI Hardware Dim<br/>Smooth Zero-Flicker Curve]
+```
 
 ---
 
