@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/RMNO21/DimOLED/releases/latest"><img src="https://img.shields.io/github/v/release/RMNO21/DimOLED?style=for-the-badge&color=0078D4&logo=windows&logoColor=white" alt="Latest Release" /></a>
   <a href="https://github.com/RMNO21/DimOLED/stargazers"><img src="https://img.shields.io/github/stars/RMNO21/DimOLED?style=for-the-badge&color=dfb317" alt="Stars" /></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D4?style=for-the-badge&logo=windows" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D4?style=for-the-badge&logo=linux&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Display-OLED%20%7C%20QD--OLED%20%7C%20WOLED-blueviolet?style=for-the-badge" alt="OLED Focus" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License" />
 </p>
@@ -76,11 +76,30 @@ IgnoreWhenAudioPlaying=1
 
 ---
 
-## Quick Installation
+## Quick Installation (Windows)
 
 1. Clone or download this repository.
 2. Run `install.bat`.
 3. DimOLED will copy its scripts to `%LOCALAPPDATA%\DimOLED`, set up startup in Windows Registry, and start running in the background.
+
+---
+
+## Linux Support
+
+DimOLED includes a universal, zero-flicker Linux daemon and desktop hardening CLI under [`linux/`](linux/README.md) supporting GNOME/Wayland, KDE Plasma, wlroots (Hyprland/Sway), and X11:
+
+- Hardware idle dimming (`sysfs`, `brightnessctl`, `ddcutil`) + smooth cubic fade
+- Separate AC / Battery timeouts & Stage-2 DPMS/screen blanking
+- Media-safe audio detection (MPRIS, ALSA, PulseAudio, PipeWire)
+- Optional continuous ambient light auto-brightness (IIO sensors)
+- `--audit` & `--harden` for GNOME OLED protection defaults (dark mode, auto-hide dock, pure `#000000` background, idle-delay)
+- Optional GTK4 Settings UI (`--settings`)
+
+```bash
+chmod +x linux/install.sh linux/uninstall.sh linux/dimoled.py
+./linux/install.sh
+dimoled --audit
+```
 
 ---
 
