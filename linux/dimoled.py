@@ -70,6 +70,8 @@ class Config:
     audio_hold_sec: int = 15            # Keep awake for N seconds after audio stops
     min_safe_brightness_pct: int = 1    # Floor during dimming (1..50)
     max_cap_brightness_pct: int = 100   # Optional max brightness cap for OLED longevity
+    manual_log_step_ratio: float = 1.22 # Multiplicative ratio per manual key press
+    manual_log_intercept: int = 1       # 1 = override linear key steps with logarithmic steps (via evdev)
 
     # Mapping to INI keys
     @classmethod
@@ -106,12 +108,14 @@ class Config:
             "AudioHoldSec": "audio_hold_sec",
             "MinSafeBrightnessPct": "min_safe_brightness_pct",
             "MaxCapBrightnessPct": "max_cap_brightness_pct",
+            "ManualLogIntercept": "manual_log_intercept",
         }
         float_map = {
             "AlsMinPct": "als_min_pct",
             "AlsMaxPct": "als_max_pct",
             "AlsMaxLux": "als_max_lux",
             "AlsGamma": "als_gamma",
+            "ManualLogStepRatio": "manual_log_step_ratio",
         }
         if key in int_map:
             try:
@@ -141,6 +145,8 @@ class Config:
         self.als_max_pct = max(self.als_min_pct + 5.0, min(100.0, self.als_max_pct))
         self.als_max_lux = max(50.0, min(10000.0, self.als_max_lux))
         self.als_gamma = max(0.3, min(2.0, self.als_gamma))
+        self.manual_log_step_ratio = max(1.05, min(2.0, self.manual_log_step_ratio))
+        self.manual_log_intercept = 1 if self.manual_log_intercept else 0
 
     def save(self, path: Path = CONFIG_FILE) -> None:
         self.clamp()
@@ -165,6 +171,8 @@ class Config:
             f"AlsMaxPct={self.als_max_pct}",
             f"AlsMaxLux={self.als_max_lux}",
             f"AlsGamma={self.als_gamma}",
+            f"ManualLogStepRatio={self.manual_log_step_ratio}",
+            f"ManualLogIntercept={self.manual_log_intercept}",
             "",
         ]
         path.write_text("\n".join(lines), encoding="utf-8")
@@ -483,6 +491,96 @@ def lux_to_target_pct(lux: float, cfg: Config) -> float:
     return max(cfg.als_min_pct, min(cfg.max_cap_brightness_pct, pct))
 
 
+def compute_log_step_pct(cur_pct: float, direction: int, cfg: Config, max_raw: int = 400) -> float:
+    """Computes next brightness percentage using a perceptually uniform logarithmic ratio."""
+    ratio = cfg.manual_log_step_ratio
+    min_raw_step_pct = max(0.25, 100.0 / max(1, max_raw))
+    cur = max(float(cfg.min_safe_brightness_pct), cur_pct)
+    if direction > 0:
+        nxt = max(cur * ratio, cur + min_raw_step_pct)
+        return min(float(cfg.max_cap_brightness_pct), nxt)
+    nxt = min(cur / ratio, cur - min_raw_step_pct)
+    return max(float(cfg.min_safe_brightness_pct), nxt)
+
+
+def apply_manual_log_step(direction: int) -> float:
+    """Applies one logarithmic manual brightness step and returns the new percentage."""
+    cfg = Config.from_file()
+    bl = BacklightController()
+    cur = bl.get_pct()
+    target = compute_log_step_pct(cur, direction, cfg, max_raw=bl.max_raw)
+    if cfg.smooth_fade:
+        _smooth_transition(bl, cur, target, duration_s=0.12, steps=8)
+    else:
+        bl.set_pct(target)
+    return target
+
+
+class BrightnessKeyWatcher:
+    """Optional background evdev watcher to turn linear key presses into logarithmic steps."""
+
+    def __init__(self, on_key_event) -> None:
+        self._on_key_event = on_key_event
+        self._stop = False
+        self._thread = None
+
+    def start(self) -> bool:
+        try:
+            import select
+            import threading
+            import evdev
+        except Exception:
+            return False
+
+        devices = []
+        for path in sorted(glob.glob("/dev/input/event*")):
+            if not os.access(path, os.R_OK):
+                continue
+            try:
+                dev = evdev.InputDevice(path)
+                caps = dev.capabilities().get(evdev.ecodes.EV_KEY, [])
+                if evdev.ecodes.KEY_BRIGHTNESSUP in caps or evdev.ecodes.KEY_BRIGHTNESSDOWN in caps:
+                    devices.append(dev)
+                else:
+                    dev.close()
+            except Exception:
+                continue
+
+        if not devices:
+            return False
+
+        def _loop() -> None:
+            try:
+                while not self._stop:
+                    try:
+                        r, _, _ = select.select(devices, [], [], 0.5)
+                    except Exception:
+                        break
+                    for dev in r:
+                        try:
+                            for event in dev.read():
+                                if event.type == evdev.ecodes.EV_KEY and event.value in (1, 2):
+                                    if event.code == evdev.ecodes.KEY_BRIGHTNESSUP:
+                                        self._on_key_event(1)
+                                    elif event.code == evdev.ecodes.KEY_BRIGHTNESSDOWN:
+                                        self._on_key_event(-1)
+                        except Exception:
+                            continue
+            finally:
+                for d in devices:
+                    try:
+                        d.close()
+                    except Exception:
+                        pass
+
+        self._thread = threading.Thread(target=_loop, daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        self._stop = True
+
+
 # ---------------------------------------------------------------------------
 # GNOME / Linux OLED Burn-In Audit & Hardening
 # ---------------------------------------------------------------------------
@@ -680,7 +778,24 @@ def run_daemon() -> int:
     consecutive_audio_ticks = 0
     last_active_time = time.monotonic()
 
-    write_status("ACTIVE", {"backend": bl.backend, "idle_backend": idle_mon.backend, "orig_pct": round(orig_pct, 1)})
+    # Optional evdev hook to convert linear brightness key presses into logarithmic steps
+    import threading
+    key_lock = threading.Lock()
+    pending_key: List[Tuple[float, int, float]] = []
+
+    def _on_brightness_key(direction: int) -> None:
+        with key_lock:
+            pending_key.append((time.monotonic(), direction, current_pct))
+
+    key_watcher = BrightnessKeyWatcher(_on_brightness_key)
+    key_watcher_active = bool(cfg.manual_log_intercept) and key_watcher.start()
+
+    write_status("ACTIVE", {
+        "backend": bl.backend,
+        "idle_backend": idle_mon.backend,
+        "orig_pct": round(orig_pct, 1),
+        "manual_log_keys": key_watcher_active,
+    })
 
     try:
         while running:
@@ -702,6 +817,34 @@ def run_daemon() -> int:
                     write_status("DISABLED_RESTORED")
                 time.sleep(5.0)
                 continue
+
+            # Handle queued logarithmic manual brightness key presses (overrides linear DE jump)
+            if cfg.manual_log_intercept:
+                key_evt = None
+                with key_lock:
+                    if pending_key:
+                        key_evt = pending_key.pop(0)
+                        pending_key.clear()
+                if key_evt is not None:
+                    evt_ts, direction, pre_pct = key_evt
+                    # Wait briefly so DE's linear step lands before we apply the exact log step
+                    elapsed = time.monotonic() - evt_ts
+                    if elapsed < 0.04:
+                        time.sleep(0.04 - elapsed)
+                    target_log = compute_log_step_pct(pre_pct, direction, cfg, max_raw=bl.max_raw)
+                    cur_now = bl.get_pct()
+                    if cfg.smooth_fade:
+                        _smooth_transition(bl, cur_now, target_log, duration_s=0.10, steps=6, stop_check=lambda: not running)
+                    else:
+                        bl.set_pct(target_log)
+                    current_pct = target_log
+                    orig_pct = target_log
+                    target_calc = lux_to_target_pct(smoothed_lux, cfg)
+                    user_bias_pct = target_log - target_calc
+                    last_active_time = time.monotonic()
+                    is_dimmed = False
+                    is_blanked = False
+                    continue
 
             now_mono = time.monotonic()
             ac = is_on_ac_power()
@@ -809,6 +952,7 @@ def run_daemon() -> int:
                             write_status("BLANKED", {"idle_sec": round(effective_idle_ms / 1000)})
                     time.sleep(1.0)
     finally:
+        key_watcher.stop()
         if is_dimmed:
             bl.set_pct(orig_pct)
             write_status("STOPPED_RESTORED")
@@ -997,7 +1141,11 @@ def run_self_test() -> int:
     assert lux_low < lux_mid <= lux_high, f"Non-monotonic lux curve: {lux_low}, {lux_mid}, {lux_high}"
     mid_log = _log_interp_pct(1.0, 100.0, 0.5)
     assert 9.5 <= mid_log <= 10.5, f"Expected geometric mean ~10%, got {mid_log}"
-    print(f"SELF-TEST OK: lux curve ({lux_low:.1f}% -> {lux_mid:.1f}% -> {lux_high:.1f}%), log fade midpoint={mid_log:.1f}%")
+    up_low = compute_log_step_pct(10.0, 1, cfg)
+    up_high = compute_log_step_pct(50.0, 1, cfg)
+    down_low = compute_log_step_pct(10.0, -1, cfg)
+    assert (up_high - 50.0) > (up_low - 10.0) and down_low < 10.0, "Manual step must be logarithmic"
+    print(f"SELF-TEST OK: lux curve ({lux_low:.1f}% -> {lux_mid:.1f}% -> {lux_high:.1f}%), log fade midpoint={mid_log:.1f}%, manual step (10%->{up_low:.1f}%, 50%->{up_high:.1f}%)")
     return 0
 
 
@@ -1013,6 +1161,8 @@ def main() -> int:
     group.add_argument("--harden", action="store_true", help="Apply recommended GNOME OLED protection settings")
     group.add_argument("--dim-now", action="store_true", help="Immediately dim display to configured dim level")
     group.add_argument("--restore", action="store_true", help="Restore display brightness to 50%% (or --level)")
+    group.add_argument("--step-up", action="store_true", help="Increase brightness by one logarithmic step")
+    group.add_argument("--step-down", action="store_true", help="Decrease brightness by one logarithmic step")
     group.add_argument("--status", action="store_true", help="Show daemon status JSON")
     group.add_argument("--init-config", action="store_true", help="Write default config.ini if missing")
     group.add_argument("--self-test", action="store_true", help="Run offline sanity tests (for CI)")
@@ -1053,6 +1203,14 @@ def main() -> int:
         ok = bl.set_pct(lvl)
         print(f"Restored brightness to {lvl}%" if ok else "Failed to restore brightness")
         return 0 if ok else 1
+    if args.step_up:
+        nxt = apply_manual_log_step(1)
+        print(f"Brightness -> {nxt:.1f}% (logarithmic step up)")
+        return 0
+    if args.step_down:
+        nxt = apply_manual_log_step(-1)
+        print(f"Brightness -> {nxt:.1f}% (logarithmic step down)")
+        return 0
     if args.status:
         if STATUS_FILE.exists():
             print(STATUS_FILE.read_text(encoding="utf-8"))
