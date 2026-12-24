@@ -70,7 +70,7 @@ class Config:
     audio_hold_sec: int = 15            # Keep awake for N seconds after audio stops
     min_safe_brightness_pct: int = 1    # Floor during dimming (1..50)
     max_cap_brightness_pct: int = 100   # Optional max brightness cap for OLED longevity
-    manual_log_step_ratio: float = 1.22 # Multiplicative ratio per manual key press
+    manual_log_step_ratio: float = 1.15 # Multiplicative ratio per manual key press
     manual_log_intercept: int = 1       # 1 = override linear key steps with logarithmic steps (via evdev)
 
     # Mapping to INI keys
