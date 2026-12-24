@@ -62,7 +62,7 @@ class Config:
     # Linux-specific OLED protection options
     blank_after_dim_min: int = 5        # 0 disables stage-2 blackout/DPMS
     smooth_fade: int = 1                # 1 = smooth micro-stepping, 0 = instant jump
-    auto_brightness: int = 0            # 1 = continuous ALS auto-brightness if sensor exists
+    auto_brightness: int = 1            # 1 = continuous ALS auto-brightness if sensor exists
     als_min_pct: float = 12.0
     als_max_pct: float = 100.0
     als_max_lux: float = 1200.0
@@ -725,12 +725,16 @@ def run_daemon() -> int:
                         cfg.als_min_pct,
                         min(cfg.max_cap_brightness_pct, lux_to_target_pct(smoothed_lux, cfg) + user_bias_pct),
                     )
-                    diff = target_pct - current_pct
-                    if abs(diff) >= 0.3:
-                        step = math.copysign(max(0.25, abs(diff) * 0.08), diff)
-                        if abs(step) > abs(diff):
-                            step = diff
-                        current_pct += step
+                    # Logarithmic (perceptual) micro-stepping: constant visual ratio per tick
+                    c_safe = max(0.5, current_pct)
+                    t_safe = max(0.5, target_pct)
+                    log_diff = math.log(t_safe) - math.log(c_safe)
+                    if abs(log_diff) >= 0.008:
+                        log_step = math.copysign(min(abs(log_diff), max(0.004, abs(log_diff) * 0.08)), log_diff)
+                        current_pct = max(
+                            cfg.als_min_pct,
+                            min(cfg.max_cap_brightness_pct, math.exp(math.log(c_safe) + log_step)),
+                        )
                         bl.set_pct(current_pct)
 
             # Ultra-low-power fast path: while user is well under idle threshold
@@ -813,12 +817,19 @@ def run_daemon() -> int:
     return 0
 
 
+def _log_interp_pct(start_pct: float, end_pct: float, t: float) -> float:
+    """Perceptually uniform logarithmic interpolation (Weber-Fechner law)."""
+    s = max(0.5, start_pct)
+    e = max(0.5, end_pct)
+    return s * ((e / s) ** t)
+
+
 def _smooth_transition(
     bl: BacklightController,
     start_pct: float,
     end_pct: float,
     duration_s: float = 1.0,
-    steps: int = 24,
+    steps: int = 32,
     stop_check=None,
 ) -> None:
     steps = max(1, steps)
@@ -827,9 +838,8 @@ def _smooth_transition(
         if stop_check and stop_check():
             return
         t = i / steps
-        # Ease-out cubic for natural OLED fade
-        eased = 1.0 - (1.0 - t) ** 3
-        bl.set_pct(start_pct + (end_pct - start_pct) * eased)
+        # Logarithmic fade so low-brightness steps on OLED are ultra-smooth
+        bl.set_pct(_log_interp_pct(start_pct, end_pct, t))
         time.sleep(delay)
 
 
@@ -985,7 +995,9 @@ def run_self_test() -> int:
     lux_mid = lux_to_target_pct(150.0, cfg)
     lux_high = lux_to_target_pct(1200.0, cfg)
     assert lux_low < lux_mid <= lux_high, f"Non-monotonic lux curve: {lux_low}, {lux_mid}, {lux_high}"
-    print(f"SELF-TEST OK: lux curve ({lux_low:.1f}% -> {lux_mid:.1f}% -> {lux_high:.1f}%)")
+    mid_log = _log_interp_pct(1.0, 100.0, 0.5)
+    assert 9.5 <= mid_log <= 10.5, f"Expected geometric mean ~10%, got {mid_log}"
+    print(f"SELF-TEST OK: lux curve ({lux_low:.1f}% -> {lux_mid:.1f}% -> {lux_high:.1f}%), log fade midpoint={mid_log:.1f}%")
     return 0
 
 
