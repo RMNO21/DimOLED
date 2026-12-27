@@ -128,3 +128,13 @@ Contributions, bug reports, and suggestions are welcome via [GitHub Issues](http
 ## License
 
 MIT License. Feel free to use and modify!
+
+---
+
+## Author, Dossier & Citation
+
+- **Author:** [Raman Tondro (رامان تندرو / RMNO21)](https://rmno21.github.io/) — Computer Engineering @ Shiraz University
+- **Official Project Dossier:** [DimOLED Technical Dossier](https://rmno21.github.io/projects/dimoled.html)
+- **Verified Identities:** [ORCID](https://orcid.org/0009-0008-3052-1874) · [Wikidata (Q141601053)](https://www.wikidata.org/wiki/Q141601053) · [Google Scholar](https://scholar.google.com/citations?user=Imj4YjEAAAAJ) · [OpenAlex](https://openalex.org/A5168784691) · [YouTube (@RMNT21)](https://www.youtube.com/@RMNT21)
+
+If you use or reference this project, please cite it using the repository's [`CITATION.cff`](CITATION.cff) file (GitHub's **Cite this repository** button).
