@@ -12,7 +12,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Verify repository structure
         run: |
           Get-ChildItem -Recurse | Select-Object -First 30 Name, Length
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Validate Python syntax and self-test
         run: |
           python3 -m py_compile linux/dimoled.py
